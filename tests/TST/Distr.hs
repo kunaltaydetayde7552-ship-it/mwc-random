@@ -6,6 +6,7 @@ module TST.Distr (tests) where
 
 import Control.Monad
 import Data.List (sort)
+import Data.Word (Word32)
 import qualified Data.Vector.Unboxed as U
 import qualified Data.Vector.Unboxed.Mutable as MVU
 import Test.Tasty
@@ -34,6 +35,10 @@ tests g0 = testGroup "Distributions"
   , testGroup "binomial"
     [ testProperty "PMF"           $ prop_binomial_PMF
     , testProperty "beta-binomial" $ prop_betaBinomialMean
+    ]
+  , testGroup "beta and dirichlet"
+    [ testCase "small beta shapes stay finite" betaSmallShapes
+    , testCase "small dirichlet shapes stay finite and normalized" dirichletSmallShapes
     ]
   , testGroup "Weibull"
     [ testProperty "PDF" $ prop_Weibull
@@ -157,6 +162,25 @@ betaBinomial :: StatefulGen g m =>
 betaBinomial a b n g = do
   p <- beta a b g
   binomial n p g
+
+betaSmallShapes :: IO ()
+betaSmallShapes = do
+  g <- initialize (U.fromList [1,2,3,4] :: U.Vector Word32)
+  xs <- replicateM 256 (beta 0.001 0.001 g)
+  assertBool "beta produced a non-finite variate" $ all finite xs
+
+dirichletSmallShapes :: IO ()
+dirichletSmallShapes = do
+  g <- initialize (U.fromList [1,2,3,4] :: U.Vector Word32)
+  let parameters = U.fromList [0.001, 0.001, 0.001, 0.001]
+  xs <- replicateM 256 (dirichlet parameters g)
+  assertBool "dirichlet produced a non-finite variate" $ all valid xs
+  where
+    valid x = all finite (U.toList x)
+           && abs (sum x - 1) < 1e-12
+
+finite :: Double -> Bool
+finite x = not (isNaN x || isInfinite x)
 
 
 ----------------------------------------------------------------

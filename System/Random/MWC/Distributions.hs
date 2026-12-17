@@ -192,6 +192,37 @@ gamma a b gen
       a1 = a' - 1/3
       a2 = 1 / sqrt(9 * a1)
 
+-- | Generate the logarithm of a gamma variate.  This follows the same
+-- algorithm as 'gamma', but keeps the power used for shapes below one in
+-- log space.  In particular, @y ** (1/a)@ can underflow before it is used
+-- by beta or dirichlet even though the ratio of the gamma variates is
+-- representable.
+gammaLog :: StatefulGen g m
+         => Double -> Double -> g -> m Double
+{-# INLINE gammaLog #-}
+gammaLog a b gen
+  | a <= 0    = pkgError "gamma" "negative alpha parameter"
+  | otherwise = mainloop
+  where
+    mainloop = do
+      T x v <- innerloop
+      u     <- uniformDoublePositive01M gen
+      let cont =  u > 1 - 0.331 * sqr (sqr x)
+             && log u > 0.5 * sqr x + a1 * (1 - v + log v)
+      case () of
+        _| cont      -> mainloop
+           | a >= 1    -> return $! log (a1 * v * b)
+           | otherwise -> do y <- uniformDoublePositive01M gen
+                             return $! log y / a + log (a1 * v * b)
+    innerloop = do
+      x <- standard gen
+      case 1 + a2*x of
+        v | v <= 0    -> innerloop
+          | otherwise -> return $! T x (v*v*v)
+    a' = if a < 1 then a + 1 else a
+    a1 = a' - 1/3
+    a2 = 1 / sqrt(9 * a1)
+
 
 -- | Random variate generator for the chi square distribution.
 chiSquare :: StatefulGen g m
@@ -239,9 +270,9 @@ beta :: StatefulGen g m
      -> m Double
 {-# INLINE beta #-}
 beta a b gen = do
-  x <- gamma a 1 gen
-  y <- gamma b 1 gen
-  return $! x / (x+y)
+  x <- gammaLog a 1 gen
+  y <- gammaLog b 1 gen
+  return $! stableRatio x y
 
 -- | Random variate generator for Dirichlet distribution
 dirichlet :: (StatefulGen g m, Traversable t)
@@ -250,9 +281,27 @@ dirichlet :: (StatefulGen g m, Traversable t)
           -> m (t Double)
 {-# INLINE dirichlet #-}
 dirichlet t gen = do
-  t' <- mapM (\x -> gamma x 1 gen) t
-  let total = foldl' (+) 0 t'
-  return $ fmap (/total) t'
+  t' <- mapM (\x -> gammaLog x 1 gen) t
+  let maxLog = foldl' max (-1/0) t'
+      count  = foldl' (\n _ -> n + 1) (0 :: Int) t'
+  if count == 0
+    then return t'
+    else if isInfinite maxLog
+      then return $ fmap (const (1 / fromIntegral count)) t'
+      else let scaled = fmap (exp . (subtract maxLog)) t'
+               total  = foldl' (+) 0 scaled
+           in return $ fmap (/total) scaled
+
+-- | Form a ratio from two logarithms without first exponentiating values
+-- which may be too small to represent.
+stableRatio :: Double -> Double -> Double
+stableRatio x y
+  | isInfinite x && x > 0 = if isInfinite y && y > 0 then 0.5 else 1
+  | isInfinite y && y > 0 = 0
+  | isInfinite x && x < 0 = if isInfinite y && y < 0 then 0.5 else 0
+  | isInfinite y && y < 0 = 1
+  | x >= y                = 1 / (1 + exp (y - x))
+  | otherwise             = exp (x - y) / (1 + exp (x - y))
 
 -- | Random variate generator for Bernoulli distribution
 bernoulli :: StatefulGen g m
